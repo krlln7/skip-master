@@ -1,4 +1,6 @@
-class ABRule : IRule
+namespace Core;
+
+public class ABRule : IRule
 {
     public bool Decide(int day, IReadOnlyStudentHistory history, Lesson klass)
     {

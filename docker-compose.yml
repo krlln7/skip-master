@@ -1,0 +1,96 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: history
+    ports: [ "5432:5432" ]
+
+  rabbit:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports: [ "5672:5672", "15672:15672" ]
+
+  history:
+    build: ./services/HistoryService
+    environment:
+      ConnectionStrings__Postgres: "Host=postgres;Database=history;Username=postgres;Password=postgres"
+      Rabbit__Host: rabbit
+    ports: [ "5001:8080" ]
+    depends_on: [ postgres, rabbit ]
+
+  teacher-0:
+    build: ./services/TeacherService
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Teacher__Subject: "0"
+      Teacher__Rule: "FixedRule"
+      Teacher__FixedResult: "true"
+      History__Url: "http://history:8080"
+      Rabbit__Host: rabbit
+    ports: [ "5100:8080" ]
+    depends_on: [ history, rabbit ]
+
+  teacher-1:
+    build: ./services/TeacherService
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Teacher__Subject: "1"
+      Teacher__Rule: "FifthyRule"
+      Teacher__Seed: "42"
+      History__Url: "http://history:8080"
+      Rabbit__Host: rabbit
+    ports: [ "5101:8080" ]
+    depends_on: [ history, rabbit ]
+
+  teacher-2:
+    build: ./services/TeacherService
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Teacher__Subject: "2"
+      Teacher__Rule: "ARule"
+      Teacher__A: "0"
+      History__Url: "http://history:8080"
+      Rabbit__Host: rabbit
+    ports: [ "5102:8080" ]
+    depends_on: [ history, rabbit ]
+
+  teacher-3:
+    build: ./services/TeacherService
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Teacher__Subject: "3"
+      Teacher__Rule: "ABRule"
+      Teacher__A: "1"
+      Teacher__B: "4"
+      History__Url: "http://history:8080"
+      Rabbit__Host: rabbit
+    ports: [ "5103:8080" ]
+    depends_on: [ history, rabbit ]
+
+  teacher-4:
+    build: ./services/TeacherService
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Teacher__Subject: "4"
+      Teacher__Rule: "FifthyRule"
+      Teacher__Seed: "777"
+      History__Url: "http://history:8080"
+      Rabbit__Host: rabbit
+    ports: [ "5104:8080" ]
+    depends_on: [ history, rabbit ]
+
+  teacher-5:
+    build: ./services/TeacherService
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      Teacher__Subject: "5"
+      Teacher__Rule: "FixedRule"
+      Teacher__FixedResult: "false"
+      History__Url: "http://history:8080"
+      Rabbit__Host: rabbit
+    ports: [ "5105:8080" ]
+    depends_on: [ history, rabbit ]

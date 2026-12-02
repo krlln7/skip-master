@@ -1,3 +1,5 @@
+namespace Core;
+
 class FixedStrategy : IStrategy
 {
     private readonly bool[] _skip;

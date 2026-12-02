@@ -1,4 +1,6 @@
-class ARule : IRule
+namespace Core;
+
+public class ARule : IRule
 {
     public bool Decide(int day, IReadOnlyStudentHistory history, Lesson klass)
     {

@@ -1,3 +1,5 @@
+namespace Core;
+
 public class TypesResolver
 {
     // get array of types T defined in current assembly

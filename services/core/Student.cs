@@ -1,4 +1,6 @@
-class Student : IReadOnlyStudentHistory
+namespace Core;
+
+public class Student : IReadOnlyStudentHistory
 {
     const byte SatisfactionPoint = 1;
 

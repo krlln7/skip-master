@@ -1,11 +1,12 @@
-class OneSkipStrategy : IStrategy
+namespace Core;
+
+public class NoSkipStrategy : IStrategy
 {
-    public String Name => "OneSkip";
+    public String Name => "NoSkip";
     public bool[] DecideDay(int day, IReadOnlyStudentHistory history)
     {
         bool[] ret = new bool[Enum.GetValues<Subject>().Length];
         Array.Fill(ret, true);
-        ret[0] = false;
         return ret;
     }
 }

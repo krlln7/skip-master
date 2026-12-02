@@ -1,4 +1,6 @@
-class FifthyRule : IRule
+namespace Core;
+
+public class FifthyRule : IRule
 {
     public int Seed { get; init; } = Random.Shared.Next();
     private readonly IRandomSource _random;

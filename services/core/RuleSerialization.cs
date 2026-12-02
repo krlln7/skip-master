@@ -1,6 +1,8 @@
 using System.Text.Json;
 
-static class RuleSerialization
+namespace Core;
+
+public static class RuleSerialization
 {
     private record RuleParams(int? A = null, int? B = null, bool? Result = null, int? Seed = null);
 

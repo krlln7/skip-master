@@ -1,6 +1,8 @@
+namespace Core;
+
 using System.Diagnostics.CodeAnalysis;
 
-class Lesson
+public class Lesson
 {
     public Subject SubjectA { get; }
     public Subject SubjectB { get; }

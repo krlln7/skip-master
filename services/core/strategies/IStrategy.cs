@@ -1,4 +1,6 @@
-interface IStrategy
+namespace Core;
+
+public interface IStrategy
 {
     string Name { get; }
 
