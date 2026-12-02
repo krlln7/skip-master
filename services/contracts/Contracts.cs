@@ -5,6 +5,9 @@ namespace Contracts;
 public record AskRequest(Guid SessionId, int Day, Subject Subject, bool WantsToSkip);
 public record AskResponse(bool Asked);
 
+// only after student has received successful responses from every teacher
+public record DayCompletedEvent(Guid SessionId, int Day, int ExpectedResults);
+public record DayCompletionResponse(Guid SessionId, int Day, int ExpectedResults, int StoredResults);
 public record AskedEvent(Guid SessionId, int Day, Subject Subject, bool Asked);
 public record YesterdayResponse(bool? Asked);
 

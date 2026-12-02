@@ -11,6 +11,12 @@ public sealed class HistoryBackedStudentView : IReadOnlyStudentHistory
     private readonly Guid _sessionId;
     private readonly HttpClient _http;
     private readonly Dictionary<(int, Subject), bool?> _cache = new();
+    private readonly IReadOnlyDictionary<Subject, bool?> _previous;
+
+    public HistoryBackedStudentView(IReadOnlyDictionary<Subject, bool?> previous)
+    {
+        _previous = previous;
+    }
 
     public HistoryBackedStudentView(Guid sessionId, HttpClient http)
         => (_sessionId, _http) = (sessionId, http);

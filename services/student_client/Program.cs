@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 using Contracts;
 
 using Core;
@@ -8,114 +6,92 @@ using Microsoft.Extensions.Configuration;
 
 using StudentClient;
 
-var config = new ConfigurationBuilder()
-    .AddJsonFile("appsettings.json")
-    .AddEnvironmentVariables()
-    .Build();
-
+var config = new ConfigurationBuilder().AddJsonFile("appsettings.json", optional: false)
+    .AddEnvironmentVariables().Build();
 var historyBase = config["History:Url"] ?? "http://localhost:5001";
 var teacherUrls = config.GetSection("Teachers").Get<string[]>()
-                   ?? throw new InvalidOperationException("Teachers not configured");
+    ?? throw new InvalidOperationException("Teachers not configured");
+if (teacherUrls.Length != Enum.GetValues<Subject>().Length)
+    throw new InvalidOperationException("Exactly one teacher URL must be configured per subject");
 var strategyName = config["Student:Strategy"] ?? "NoSkipStrategy";
-var semesterDays = int.Parse(config["Student:SemesterDays"] ?? "20");
-var delayMs = int.Parse(config["Student:DelayMs"] ?? "500");
+var semesterDays = int.Parse(config["Student:SemesterDays"] ?? "100");
+var delayMs = int.Parse(config["Student:DelayMs"] ?? "300");
 var mode = config["Student:Mode"] ?? "New";
 
-var historyHttp = new HttpClient { BaseAddress = new Uri(historyBase) };
-var historyClient = new HistoryClient(historyHttp);
-
-var teacherHttp = teacherUrls.Select(u => new HttpClient { BaseAddress = new Uri(u) }).ToArray();
-var teacherClient = new TeacherClient(teacherHttp);
+using var historyHttp = new HttpClient { BaseAddress = new Uri(historyBase), Timeout = TimeSpan.FromSeconds(30) };
+var history = new HistoryClient(historyHttp);
+using var teacherClient = new TeacherClient([.. teacherUrls.Select(u =>
+    new HttpClient { BaseAddress = new Uri(u), Timeout = TimeSpan.FromSeconds(30) })]);
 
 Guid sessionId;
 SessionStateDto state;
-string lessonsJson;
-
-if (mode == "Continue" && await historyClient.GetUnfinishedAsync() is { Count: > 0 } unfinished)
+var unfinished = mode.Equals("Continue", StringComparison.OrdinalIgnoreCase)
+    ? await history.GetUnfinishedAsync() : new List<Guid>();
+if (unfinished.Count > 0)
 {
-    sessionId = unfinished[0];
-    state = await historyClient.GetSessionAsync(sessionId);
-    lessonsJson = await historyClient.GetLessonsAsync(sessionId);
+    sessionId = unfinished[0]; state = await history.GetSessionAsync(sessionId);
+    strategyName = state.StrategyName;
     Console.WriteLine($"Resume {sessionId} at day {state.CurrentDay}");
 }
 else
 {
-    var lessons = Enum.GetValues<Subject>()
-        .Select(s => new Lesson(s, new TrueRandomSource()))
-        .ToArray();
-
-    lessonsJson = JsonSerializer.Serialize(lessons.Select(l =>
-    {
-        var (type, json) = RuleSerialization.Serialize(l.rule, l);
-        return new LessonSnapshot((int)l.Subject, type, json, (int)l.SubjectA, (int)l.SubjectB);
-    }).ToArray());
-
-    sessionId = await historyClient.CreateSessionAsync(semesterDays, strategyName, lessonsJson);
-    state = await historyClient.GetSessionAsync(sessionId);
+    // rules are generated and stored in history service
+    sessionId = await history.CreateSessionAsync(semesterDays, strategyName, "[]");
+    state = await history.GetSessionAsync(sessionId);
     Console.WriteLine($"New session {sessionId}");
 }
 
 IStrategy strategy = strategyName switch
 {
-    "NoSkipStrategy" => new NoSkipStrategy(),
-    "OneSkipStrategy" => new OneSkipStrategy(),
-    _ => throw new NotSupportedException(strategyName)
+    "NoSkipStrategy" or "NoSkip" => new NoSkipStrategy(),
+    "OneSkipStrategy" or "OneSkip" => new OneSkipStrategy(),
+    _ => throw new NotSupportedException($"Unknown strategy: {strategyName}")
 };
 
 double satisfaction = state.Satisfaction;
 bool droppedOut = state.DroppedOut;
 bool finished = state.Finished;
-int startDay = state.CurrentDay;
 
-var lessonsRestored = JsonSerializer.Deserialize<LessonSnapshot[]>(lessonsJson)!
-    .Select(snap =>
-    {
-        var (rule, a, b) = RuleSerialization.Deserialize(snap.RuleType, snap.ParamsJson, (Subject)snap.Subject);
-        return new Lesson((Subject)snap.Subject, rule, a, b);
-    }).ToArray();
-
-for (int day = startDay; day < semesterDays && !droppedOut && !finished; day++)
+for (int day = state.CurrentDay; day < semesterDays && !droppedOut && !finished; day++)
 {
     Console.WriteLine($"\n=== Day {day} ===");
-    satisfaction += 1;    // pirojok
+    satisfaction += 1; // pirojok
 
-    var view = new HistoryBackedStudentView(sessionId, historyHttp);
-    var decisions = strategy.DecideDay(day, view);
+    IReadOnlyDictionary<Subject, bool?> previous = day == 0
+        ? Enum.GetValues<Subject>().ToDictionary(s => s, _ => (bool?)null)
+        : await history.GetDayAsync(sessionId, day - 1);
+    var decisions = strategy.DecideDay(day, new HistoryBackedStudentView(previous));
 
     int called = 0;
-    for (int s = 0; s < decisions.Length; s++)
+    for (int i = 0; i < decisions.Length; i++)
     {
-        var subject = (Subject)s;
-        bool attend = decisions[s];
+        var subject = (Subject)i;
+        bool attend = decisions[i];
         bool skip = !attend;
-
         if (skip) satisfaction += 1;
 
-        bool asked = await teacherClient.AskAsync(s, sessionId, day, wantsToSkip: skip);
+        bool asked = await teacherClient.AskAsync(i, sessionId, day, skip);
         called++;
-
-        Console.WriteLine($"  {subject}: attend={attend} asked={asked} sat={satisfaction}");
-
+        Console.WriteLine($"  {subject}: attend={attend} asked={asked} satisfaction={satisfaction}");
         if (asked && skip)
         {
             Console.WriteLine(" -> DROPOUT");
-            satisfaction = 0;
-            droppedOut = true;
+            satisfaction = 0; droppedOut = true;
             break;
         }
     }
 
-    await historyClient.FlushAsync(sessionId, day, expected: called);
 
-    bool dayDone = day + 1 >= semesterDays;
-    await historyClient.UpdateStateAsync(new SessionStateDto(
-        sessionId, day + 1, satisfaction, droppedOut, dayDone, strategyName));
+    await history.CompleteDayAsync(sessionId, day, called);
 
-    if (droppedOut || dayDone)
+    bool semesterDone = day + 1 >= semesterDays;
+    await history.UpdateStateAsync(new SessionStateDto(
+        sessionId, day + 1, satisfaction, droppedOut, semesterDone, strategyName));
+
+    if (droppedOut || semesterDone)
     {
-        Console.WriteLine($"\nFinished: droppedOut={droppedOut}, day={day + 1}");
+        Console.WriteLine($"\nFinished: droppedOut={droppedOut}, day={day + 1}, satisfaction={satisfaction}");
         break;
     }
-
     await Task.Delay(delayMs);
 }

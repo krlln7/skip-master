@@ -10,7 +10,7 @@ public class HistoryDbContext : DbContext
     public HistoryDbContext(DbContextOptions<HistoryDbContext> o) : base(o) { }
     public DbSet<AskedEventEntity> AskedEvents => Set<AskedEventEntity>();
     public DbSet<SessionState> Sessions => Set<SessionState>();
-
+    public DbSet<DayCompletionEntity> DayCompletions => Set<DayCompletionEntity>();
     protected override void OnModelCreating(ModelBuilder mb)
     {
         mb.Entity<AskedEventEntity>(e =>
@@ -23,6 +23,10 @@ public class HistoryDbContext : DbContext
         {
             e.HasKey(x => x.Id);
             e.Property(x => x.LessonsJson).IsRequired().HasColumnType("jsonb");
+        });
+        mb.Entity<DayCompletionEntity>(e =>
+        {
+            e.HasKey(x => new { x.SessionId, x.Day });
         });
     }
 }
@@ -46,4 +50,13 @@ public class SessionState
     public string StrategyName { get; set; } = "";
     public int SemesterDays { get; set; }
     public string LessonsJson { get; set; } = "[]";
+}
+
+public class DayCompletionEntity
+{
+    public Guid SessionId { get; set; }
+    public int Day { get; set; }
+    public int ExpectedResults { get; set; }
+    public int StoredResults { get; set; }
+    public DateTime CompletedAtUtc { get; set; }
 }

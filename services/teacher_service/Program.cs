@@ -7,51 +7,44 @@ using MassTransit;
 using TeacherService;
 
 var builder = WebApplication.CreateBuilder(args);
-
 var cfg = builder.Configuration.GetSection("Teacher").Get<TeacherConfig>()
           ?? throw new InvalidOperationException("Teacher config missing");
-
 builder.Services.AddSingleton(cfg);
 builder.Services.AddHttpClient<HistoryClient>(c =>
     c.BaseAddress = new Uri(builder.Configuration["History:Url"] ?? "http://localhost:5001"));
-
-builder.Services.AddMassTransit(x =>
-    x.UsingRabbitMq((_, r) =>
+builder.Services.AddMassTransit(x => x.UsingRabbitMq((_, r) =>
+{
+    r.Host(builder.Configuration["Rabbit:Host"] ?? "localhost", "/", h =>
     {
-        r.Host(builder.Configuration["Rabbit:Host"] ?? "localhost", "/", h =>
-        {
-            h.Username(builder.Configuration["Rabbit:User"] ?? "guest");
-            h.Password(builder.Configuration["Rabbit:Pass"] ?? "guest");
-        });
-    }));
+        h.Username(builder.Configuration["Rabbit:User"] ?? "guest");
+        h.Password(builder.Configuration["Rabbit:Pass"] ?? "guest");
+    });
+}));
 
 var app = builder.Build();
 
-app.MapPost("/ask", async (
-    AskRequest req, TeacherConfig cfg, HistoryClient history,
-    IPublishEndpoint pub, ILogger<Program> log) =>
+app.MapPost("/ask", async (AskRequest req, TeacherConfig teacher, HistoryClient history,
+    IPublishEndpoint publisher, ILogger<Program> log, CancellationToken ct) =>
 {
-    if (req.Subject != cfg.Subject)
-        return Results.BadRequest($"This teacher serves {cfg.Subject}");
+    if (req.Subject != teacher.Subject)
+        return Results.BadRequest($"This teacher serves {teacher.Subject}");
+    if (req.Day < 0) return Results.BadRequest("Day must be positive");
 
-    IRule rule = cfg.Rule switch
-    {
-        "FixedRule" => new FixedRule { Result = cfg.FixedResult },
-        "FifthyRule" => new FifthyRule { Seed = cfg.Seed },
-        "ARule" => new ARule(),
-        "ABRule" => new ABRule(),
-        _ => throw new NotSupportedException(cfg.Rule),
-    };
+    // student has already completed and flushed the previous day before
+    var previous = req.Day == 0
+        ? Enum.GetValues<Subject>().ToDictionary(s => s, _ => (bool?)null)
+        : await history.GetDayAsync(req.SessionId, req.Day - 1, ct);
+    var view = new HistoryBackedStudentView(previous);
 
-    var lesson = new Lesson(req.Subject, rule, cfg.A ?? req.Subject, cfg.B ?? req.Subject);
-    var view = new HistoryBackedStudentView(req.SessionId, history);
-
+    var snapshot = await history.GetLessonAsync(req.SessionId, req.Subject, ct);
+    var (rule, subjectA, subjectB) = RuleSerialization.Deserialize(
+        snapshot.RuleType, snapshot.ParamsJson, req.Subject);
+    var lesson = new Lesson(req.Subject, rule, subjectA, subjectB);
     bool asked = rule.Decide(req.Day, view, lesson);
 
-    await pub.Publish(new AskedEvent(req.SessionId, req.Day, req.Subject, asked));
-    log.LogInformation("S={S} D={D} Subj={Subj} asked={A} skip={K}",
-                       req.SessionId, req.Day, req.Subject, asked, req.WantsToSkip);
-
+    await publisher.Publish(new AskedEvent(req.SessionId, req.Day, req.Subject, asked), ct);
+    log.LogInformation("Session={Session} Day={Day} Subject={Subject} Asked={Asked} WantsToSkip={Skip}",
+        req.SessionId, req.Day, req.Subject, asked, req.WantsToSkip);
     return Results.Ok(new AskResponse(asked));
 });
 
