@@ -1,13 +1,28 @@
+using Contracts;
+
 using Core;
 
 namespace TeacherService;
 
 public sealed class HistoryBackedStudentView : IReadOnlyStudentHistory
 {
-    private readonly IReadOnlyDictionary<Subject, bool?> _asked;
-    public HistoryBackedStudentView(IReadOnlyDictionary<Subject, bool?> asked) => _asked = asked;
-    public bool Attended(int day, Subject subject) => throw new NotSupportedException(
-        "this service stores question results only");
-    public bool? WasAsked(int day, Subject subject) => day < 0 ? null :
-        (_asked.TryGetValue(subject, out var value) ? value : null);
+    private readonly IReadOnlyDictionary<Subject, YesterdayResponse> _previousDay;
+
+    public HistoryBackedStudentView(IReadOnlyDictionary<Subject, YesterdayResponse> previousDay)
+        => _previousDay = previousDay;
+
+    public bool Attended(int day, Subject subject)
+    {
+        if (day < 0 || !_previousDay.TryGetValue(subject, out var result))
+            return false;
+        return result.Attended ?? false;
+    }
+
+    public bool? WasAsked(int day, Subject subject)
+    {
+        if (day < 0 || !_previousDay.TryGetValue(subject, out var result))
+            return null;
+        return result.Asked;
+    }
 }
+
