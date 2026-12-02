@@ -18,17 +18,20 @@ public sealed class HistoryClient
         return snapshots.Single(x => x.Subject == (int)subject);
     }
 
-    public async Task<IReadOnlyDictionary<Subject, bool?>> GetDayAsync(
+    public async Task<IReadOnlyDictionary<Subject, YesterdayResponse>> GetDayAsync(
         Guid sessionId, int day, CancellationToken ct)
     {
         var tasks = Enum.GetValues<Subject>().Select(async subject =>
         {
             var response = await _http.GetAsync($"/history/{sessionId}/{day}/{(int)subject}", ct);
-            response.EnsureSuccessStatusCode(); // 409 == barrier has not completed
-            var dto = await response.Content.ReadFromJsonAsync<YesterdayResponse>(cancellationToken: ct);
-            return (subject, value: dto?.Asked);
+            response.EnsureSuccessStatusCode();
+            var dto = await response.Content.ReadFromJsonAsync<YesterdayResponse>(cancellationToken: ct)
+                ?? new YesterdayResponse(null, null);
+            return (subject, value: dto);
         });
+
         var values = await Task.WhenAll(tasks);
         return values.ToDictionary(x => x.subject, x => x.value);
     }
 }
+

@@ -30,4 +30,11 @@ public class TypesResolver
             .OrderBy(x => x.Name).ToArray();
         return types[random.Next(0, types.Length)];
     }
+
+    public static T CreateByName<T>(string name) where T : class
+    {
+        var type = ResolveByName<T>(name);
+        return (T)(Activator.CreateInstance(type)
+            ?? throw new InvalidOperationException($"Could not create {type.Name}"));
+    }
 }

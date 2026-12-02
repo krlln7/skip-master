@@ -1,6 +1,7 @@
 using Contracts;
 
 using HistoryService;
+using HistoryService.Database;
 
 using MassTransit;
 
@@ -10,25 +11,25 @@ using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddDbContext<HistoryDbContext>(o =>
-    o.UseNpgsql(builder.Configuration.GetConnectionString("Postgres")));
+builder.Services.AddHistoryDatabase(builder.Configuration);
 
 builder.Services.AddMassTransit(x =>
 {
     x.AddConsumer<AskedEventConsumer>();
-    x.UsingRabbitMq((ctx, cfg) =>
+    x.UsingRabbitMq((context, rabbit) =>
     {
-        cfg.Host(builder.Configuration["Rabbit:Host"] ?? "localhost", "/", h =>
+        rabbit.Host(builder.Configuration["Rabbit:Host"] ?? "localhost", "/", host =>
         {
-            h.Username(builder.Configuration["Rabbit:User"] ?? "guest");
-            h.Password(builder.Configuration["Rabbit:Pass"] ?? "guest");
+            host.Username(builder.Configuration["Rabbit:User"] ?? "guest");
+            host.Password(builder.Configuration["Rabbit:Pass"] ?? "guest");
         });
-        cfg.ReceiveEndpoint("history.events", e =>
+
+        rabbit.ReceiveEndpoint("history.events", endpoint =>
         {
-            e.PrefetchCount = 1;
-            e.ConcurrentMessageLimit = 1;
-            e.UseMessageRetry(r => r.Interval(5, TimeSpan.FromSeconds(1)));
-            e.ConfigureConsumer<AskedEventConsumer>(ctx);
+            endpoint.PrefetchCount = 1;
+            endpoint.ConcurrentMessageLimit = 1;
+            endpoint.UseMessageRetry(retry => retry.Interval(5, TimeSpan.FromSeconds(1)));
+            endpoint.ConfigureConsumer<AskedEventConsumer>(context);
         });
     });
 });
@@ -37,103 +38,151 @@ var app = builder.Build();
 
 app.MapGet("/health", () => Results.Ok(new { ok = true }));
 
-// day == day being queried, not the current day
-app.MapGet("/history/{sessionId:guid}/{day:int}/{subject:int}",
-    async (Guid sessionId, int day, int subject, HistoryDbContext db) =>
-    {
-        if (day < 0) return Results.Ok(new YesterdayResponse(null));
-        bool complete = await db.DayCompletions.AnyAsync(x => x.SessionId == sessionId && x.Day == day);
-        if (!complete) return Results.Conflict(new { error = "History for this day is not complete yet" });
-        var ev = await db.AskedEvents.AsNoTracking().FirstOrDefaultAsync(x =>
-            x.SessionId == sessionId && x.Day == day && x.Subject == (Core.Subject)subject);
-        return Results.Ok(new YesterdayResponse(ev?.Asked));
-    });
-
-// called after student has received every teacher response in the day
-app.MapPost("/days/{sessionId:guid}/{day:int}/complete",
-    async (Guid sessionId, int day, int expected, IPublishEndpoint publisher,
-           HistoryDbContext db, CancellationToken ct) =>
-    {
-        if (expected < 1 || expected > Enum.GetValues<Core.Subject>().Length)
-            return Results.BadRequest(new { error = "expected must be between 1 and number of subjects" });
-
-        bool already = await db.DayCompletions.AnyAsync(x => x.SessionId == sessionId && x.Day == day, ct);
-        if (!already)
-            await publisher.Publish(new DayCompletedEvent(sessionId, day, expected), ct);
-
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
-        {
-            var done = await db.DayCompletions.AsNoTracking()
-                .FirstOrDefaultAsync(x => x.SessionId == sessionId && x.Day == day, ct);
-            if (done is not null)
-            {
-                if (done.ExpectedResults != expected)
-                    return Results.Conflict(new { error = "Day was already completed with a different expected count" });
-                return Results.Ok(new DayCompletionResponse(sessionId, day, done.ExpectedResults, done.StoredResults));
-            }
-            await Task.Delay(100, ct);
-        }
-        return Results.StatusCode(StatusCodes.Status504GatewayTimeout);
-    });
-
-app.MapPost("/sessions", async (CreateSessionRequest req, HistoryDbContext db) =>
+// day == day requested, not current simulation day
+app.MapGet("/history/{sessionId:guid}/{day:int}/{subject:int}", async (
+    Guid sessionId, int day, int subject, HistoryDbContext db, CancellationToken ct) =>
 {
+    if (subject < 0 || !Enum.IsDefined(typeof(Core.Subject), subject))
+        return (IResult)Results.BadRequest(new { error = "Unknown subject" });
+
+    if (day < 0)
+        return (IResult)Results.Ok(new YesterdayResponse(null, null));
+
+    bool completed = await db.DayCompletions.AsNoTracking().AnyAsync(
+        item => item.SessionId == sessionId && item.Day == day, ct);
+    if (!completed)
+        return (IResult)Results.Conflict(new { error = "History for this day is not complete yet" });
+
+    var result = await db.AskedEvents.AsNoTracking().FirstOrDefaultAsync(item =>
+        item.SessionId == sessionId && item.Day == day && item.Subject == (Core.Subject)subject, ct);
+
+    return (IResult)Results.Ok(new YesterdayResponse(result?.Asked, result?.Attended));
+});
+
+// student calls this after receiving responses from all teachers
+app.MapPost("/days/{sessionId:guid}/{day:int}/complete", async (
+    Guid sessionId,
+    int day,
+    int expected,
+    IPublishEndpoint publisher,
+    HistoryDbContext db,
+    CancellationToken ct) =>
+{
+    if (day < 0)
+        return (IResult)Results.BadRequest(new { error = "day must be non-negative" });
+
+    if (expected < 1 || expected > Enum.GetValues<Core.Subject>().Length)
+        return (IResult)Results.BadRequest(new { error = "expected must be between 1 and number of subjects" });
+
+    bool alreadyCompleted = await db.DayCompletions.AsNoTracking().AnyAsync(
+        item => item.SessionId == sessionId && item.Day == day, ct);
+
+    if (!alreadyCompleted)
+        await publisher.Publish(new DayCompletedEvent(sessionId, day, expected), ct);
+
+    var deadline = DateTime.UtcNow.AddSeconds(25);
+    while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+    {
+        var completion = await db.DayCompletions.AsNoTracking().FirstOrDefaultAsync(
+            item => item.SessionId == sessionId && item.Day == day, ct);
+
+        if (completion is not null)
+        {
+            if (completion.ExpectedResults != expected || completion.StoredResults != expected)
+                return (IResult)Results.Conflict(new { error = "Day was completed with an unexpected result count" });
+
+            return (IResult)Results.Ok(new DayCompletionResponse(
+                sessionId, day, completion.ExpectedResults, completion.StoredResults));
+        }
+
+        await Task.Delay(100, ct);
+    }
+
+    return (IResult)Results.StatusCode(StatusCodes.Status504GatewayTimeout);
+});
+
+app.MapPost("/sessions", async (CreateSessionRequest request, HistoryDbContext db, CancellationToken ct) =>
+{
+    if (request.SemesterDays < 1)
+        return (IResult)Results.BadRequest(new { error = "SemesterDays must be positive" });
+
+    try
+    {
+        _ = Core.TypesResolver.ResolveByName<Core.IStrategy>(request.StrategyName);
+    }
+    catch (InvalidOperationException exception)
+    {
+        return (IResult)Results.BadRequest(new { error = exception.Message });
+    }
+
     var snapshots = Enum.GetValues<Core.Subject>().Select(subject =>
     {
         var lesson = new Core.Lesson(subject, new Core.TrueRandomSource());
         var (type, json) = Core.RuleSerialization.Serialize(lesson.rule, lesson);
-        return new LessonSnapshot((int)subject, type, json,
-            (int)lesson.SubjectA, (int)lesson.SubjectB);
+        return new LessonSnapshot(
+            (int)subject, type, json, (int)lesson.SubjectA, (int)lesson.SubjectB);
     }).ToArray();
-    var lessonsJson = JsonSerializer.Serialize(snapshots);
-    var id = Guid.NewGuid();
+
+    var sessionId = Guid.NewGuid();
     db.Sessions.Add(new SessionState
     {
-        Id = id,
+        Id = sessionId,
         CurrentDay = 0,
         Satisfaction = 0,
         DroppedOut = false,
         Finished = false,
-        StrategyName = req.StrategyName,
-        SemesterDays = req.SemesterDays,
-        LessonsJson = lessonsJson
+        StrategyName = request.StrategyName,
+        SemesterDays = request.SemesterDays,
+        LessonsJson = JsonSerializer.Serialize(snapshots)
     });
-    await db.SaveChangesAsync();
-    return Results.Created($"/sessions/{id}", id);
+
+    await db.SaveChangesAsync(ct);
+    return (IResult)Results.Created($"/sessions/{sessionId}", sessionId);
 });
 
-app.MapGet("/sessions/{id:guid}", async (Guid id, HistoryDbContext db) =>
+app.MapGet("/sessions/{id:guid}", async (Guid id, HistoryDbContext db, CancellationToken ct) =>
 {
-    var s = await db.Sessions.FindAsync(id);
-    return s is null ? Results.NotFound() : Results.Ok(new SessionStateDto(
-        s.Id, s.CurrentDay, s.Satisfaction, s.DroppedOut, s.Finished, s.StrategyName));
+    var session = await db.Sessions.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id, ct);
+    return session is null
+        ? (IResult)Results.NotFound()
+        : Results.Ok(new SessionStateDto(
+            session.Id, session.CurrentDay, session.Satisfaction,
+            session.DroppedOut, session.Finished, session.StrategyName));
 });
 
-app.MapGet("/sessions/{id:guid}/lessons", async (Guid id, HistoryDbContext db) =>
+app.MapGet("/sessions/{id:guid}/lessons", async (Guid id, HistoryDbContext db, CancellationToken ct) =>
 {
-    var s = await db.Sessions.FindAsync(id);
-    return s is null ? Results.NotFound() : Results.Content(s.LessonsJson, "application/json");
+    var session = await db.Sessions.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id, ct);
+    return session is null
+        ? (IResult)Results.NotFound()
+        : Results.Content(session.LessonsJson, "application/json");
 });
 
-app.MapPut("/sessions/{id:guid}/state", async (Guid id, SessionStateDto st, HistoryDbContext db) =>
+app.MapPut("/sessions/{id:guid}/state", async (
+    Guid id, SessionStateDto state, HistoryDbContext db, CancellationToken ct) =>
 {
-    var s = await db.Sessions.FindAsync(id);
-    if (s is null) return Results.NotFound();
-    s.CurrentDay = st.CurrentDay; s.Satisfaction = st.Satisfaction;
-    s.DroppedOut = st.DroppedOut; s.Finished = st.Finished;
-    await db.SaveChangesAsync();
-    return Results.NoContent();
+    if (id != state.SessionId)
+        return (IResult)Results.BadRequest(new { error = "Session ID mismatch" });
+
+    var session = await db.Sessions.FirstOrDefaultAsync(item => item.Id == id, ct);
+    if (session is null)
+        return (IResult)Results.NotFound();
+
+    session.CurrentDay = state.CurrentDay;
+    session.Satisfaction = state.Satisfaction;
+    session.DroppedOut = state.DroppedOut;
+    session.Finished = state.Finished;
+    await db.SaveChangesAsync(ct);
+    return (IResult)Results.NoContent();
 });
 
-app.MapGet("/sessions/unfinished", async (HistoryDbContext db) =>
-    Results.Ok(await db.Sessions.Where(s => !s.Finished && !s.DroppedOut)
-        .OrderByDescending(s => s.Id).Select(s => s.Id).ToListAsync()));
+app.MapGet("/sessions/unfinished", async (HistoryDbContext db, CancellationToken ct) =>
+    Results.Ok(await db.Sessions.AsNoTracking()
+        .Where(session => !session.Finished && !session.DroppedOut)
+        .OrderBy(session => session.CurrentDay)
+        .Select(session => session.Id)
+        .ToListAsync(ct)));
 
-using (var scope = app.Services.CreateScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<HistoryDbContext>();
-    await db.Database.EnsureCreatedAsync();
-}
+await app.Services.InitializeHistoryDatabaseAsync();
 
 app.Run();

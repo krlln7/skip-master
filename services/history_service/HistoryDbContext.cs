@@ -1,4 +1,3 @@
-
 using Core;
 
 using Microsoft.EntityFrameworkCore;
@@ -7,27 +6,28 @@ namespace HistoryService;
 
 public class HistoryDbContext : DbContext
 {
-    public HistoryDbContext(DbContextOptions<HistoryDbContext> o) : base(o) { }
+    public HistoryDbContext(DbContextOptions<HistoryDbContext> options) : base(options) { }
+
     public DbSet<AskedEventEntity> AskedEvents => Set<AskedEventEntity>();
     public DbSet<SessionState> Sessions => Set<SessionState>();
     public DbSet<DayCompletionEntity> DayCompletions => Set<DayCompletionEntity>();
-    protected override void OnModelCreating(ModelBuilder mb)
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        mb.Entity<AskedEventEntity>(e =>
+        modelBuilder.Entity<AskedEventEntity>(entity =>
         {
-            e.HasKey(x => x.Id);
-            e.HasIndex(x => new { x.SessionId, x.Day, x.Subject }).IsUnique();
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new { x.SessionId, x.Day, x.Subject }).IsUnique();
         });
 
-        mb.Entity<SessionState>(e =>
+        modelBuilder.Entity<SessionState>(entity =>
         {
-            e.HasKey(x => x.Id);
-            e.Property(x => x.LessonsJson).IsRequired().HasColumnType("jsonb");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.LessonsJson).IsRequired().HasColumnType("jsonb");
         });
-        mb.Entity<DayCompletionEntity>(e =>
-        {
-            e.HasKey(x => new { x.SessionId, x.Day });
-        });
+
+        modelBuilder.Entity<DayCompletionEntity>(entity =>
+            entity.HasKey(x => new { x.SessionId, x.Day }));
     }
 }
 
@@ -38,6 +38,7 @@ public class AskedEventEntity
     public int Day { get; set; }
     public Subject Subject { get; set; }
     public bool Asked { get; set; }
+    public bool? Attended { get; set; }
 }
 
 public class SessionState
@@ -60,3 +61,4 @@ public class DayCompletionEntity
     public int StoredResults { get; set; }
     public DateTime CompletedAtUtc { get; set; }
 }
+

@@ -8,8 +8,13 @@ public record AskResponse(bool Asked);
 // only after student has received successful responses from every teacher
 public record DayCompletedEvent(Guid SessionId, int Day, int ExpectedResults);
 public record DayCompletionResponse(Guid SessionId, int Day, int ExpectedResults, int StoredResults);
-public record AskedEvent(Guid SessionId, int Day, Subject Subject, bool Asked);
-public record YesterdayResponse(bool? Asked);
+public record AskedEvent(
+    Guid SessionId,
+    int Day,
+    Subject Subject,
+    bool Asked,
+    bool Attended);
+public record YesterdayResponse(bool? Asked, bool? Attended);
 
 public record SessionStateDto(
     Guid SessionId, int CurrentDay, double Satisfaction,
