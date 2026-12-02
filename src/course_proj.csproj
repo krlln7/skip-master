@@ -33,4 +33,10 @@
     <InternalsVisibleTo Include="proj_tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\services\core\core.csproj" />
+  </ItemGroup>
+
+  
+
 </Project>

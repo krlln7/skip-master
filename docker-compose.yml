@@ -1,0 +1,108 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: history
+    ports: ["5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d history"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  rabbit:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  history:
+    build:
+      context: .
+      dockerfile: services/history_service/Dockerfile
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Postgres: Host=postgres;Database=history;Username=postgres;Password=postgres
+      Rabbit__Host: rabbit
+      Rabbit__User: guest
+      Rabbit__Pass: guest
+    ports: ["5001:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbit: { condition: service_healthy }
+
+  teacher-0: &teacher
+    build:
+      context: .
+      dockerfile: services/teacher_service/Dockerfile
+    environment: &teacher-env
+      ASPNETCORE_URLS: http://+:8080
+      History__Url: http://history:8080
+      Rabbit__Host: rabbit
+      Rabbit__User: guest
+      Rabbit__Pass: guest
+      Teacher__Subject: "0"
+    depends_on:
+      history: { condition: service_started }
+      rabbit: { condition: service_healthy }
+    ports: ["5100:8080"]
+
+  teacher-1:
+    <<: *teacher
+    environment: { ASPNETCORE_URLS: http://+:8080, Teacher__Subject: "1", History__Url: http://history:8080, Rabbit__Host: rabbit, Rabbit__User: guest, Rabbit__Pass: guest }
+    ports: ["5101:8080"]
+  teacher-2:
+    <<: *teacher
+    environment: { ASPNETCORE_URLS: http://+:8080, Teacher__Subject: "2", History__Url: http://history:8080, Rabbit__Host: rabbit, Rabbit__User: guest, Rabbit__Pass: guest }
+    ports: ["5102:8080"]
+  teacher-3:
+    <<: *teacher
+    environment: { ASPNETCORE_URLS: http://+:8080, Teacher__Subject: "3", History__Url: http://history:8080, Rabbit__Host: rabbit, Rabbit__User: guest, Rabbit__Pass: guest }
+    ports: ["5103:8080"]
+  teacher-4:
+    <<: *teacher
+    environment: { ASPNETCORE_URLS: http://+:8080, Teacher__Subject: "4", History__Url: http://history:8080, Rabbit__Host: rabbit, Rabbit__User: guest, Rabbit__Pass: guest }
+    ports: ["5104:8080"]
+  teacher-5:
+    <<: *teacher
+    environment: { ASPNETCORE_URLS: http://+:8080, Teacher__Subject: "5", History__Url: http://history:8080, Rabbit__Host: rabbit, Rabbit__User: guest, Rabbit__Pass: guest }
+    ports: ["5105:8080"]
+
+  student:
+    build:
+      context: .
+      dockerfile: services/student_client/Dockerfile
+    environment:
+      History__Url: http://history:8080
+      Student__Strategy: OneSkipStrategy
+      Student__SemesterDays: "100"
+      Student__DelayMs: "300"
+      Student__Mode: New
+      Teachers__0: http://teacher-0:8080
+      Teachers__1: http://teacher-1:8080
+      Teachers__2: http://teacher-2:8080
+      Teachers__3: http://teacher-3:8080
+      Teachers__4: http://teacher-4:8080
+      Teachers__5: http://teacher-5:8080
+    depends_on:
+      history: { condition: service_started }
+      teacher-0: { condition: service_started }
+      teacher-1: { condition: service_started }
+      teacher-2: { condition: service_started }
+      teacher-3: { condition: service_started }
+      teacher-4: { condition: service_started }
+      teacher-5: { condition: service_started }
+    profiles: ["run"]
+
+volumes:
+  postgres_data:
